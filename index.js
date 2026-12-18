@@ -94,7 +94,7 @@ const handleText = async (m) => {
   const body = norm(text);
   if (msg.imageMessage) { imageCache.set(m.key.id, m); if (imageCache.size > 500) imageCache.delete(imageCache.keys().next().value); }
   if (!body) return;
-  const isBind = /^ربط مشرف\b/.test(body);
+  const isBind = /^ربط (?:ال)?مشرف(?: |$)/.test(body);
   const isRecon = /^مطابقه$|^مطابقة$/.test(body);
   if (!isBind && !isRecon) return;
   const phone = await senderPhone(m.key);
