@@ -92,7 +92,7 @@ const handleText = async (m) => {
   const msg = m.message || {};
   const text = msg.conversation || msg.extendedTextMessage?.text || "";
   const body = norm(text);
-  if (msg.imageMessage) { imageCache.set(m.key.id, m); if (imageCache.size > 500) imageCache.delete(imageCache.keys().next().value); }
+  if (m.message) { imageCache.set(m.key.id, m); if (imageCache.size > 1000) imageCache.delete(imageCache.keys().next().value); }
   if (!body) return;
   const isBind = /^ربط (?:ال)?مشرف(?: |$)/.test(body);
   const isRecon = /^مطابقه$|^مطابقة$/.test(body);
@@ -119,17 +119,19 @@ const handleText = async (m) => {
   await sock.sendMessage(jid, { text: out });
 };
 
+const REPLIES = { "📌": "تم تسجيل الحركة ✏️", "♻️": "المعاملة جارية ♻️", "♻": "المعاملة جارية ♻️", "✅": "تمت المعاملة ✅", "✔️": "تمت المعاملة ✅", "❌": "المعاملة ملغية ❌" };
 const handleReaction = async ({ key, reaction }) => {
   const jid = key.remoteJid;
-  if (!jid?.endsWith("@g.us") || reaction.text !== "📌") return;
+  const text = REPLIES[reaction.text];
+  if (!jid?.endsWith("@g.us") || !text) return;
   const rk = reaction.key || key;
   const phone = await senderPhone({ participant: rk.participant || key.participant, participantPn: rk.participantPn, participantAlt: rk.participantAlt, fromMe: rk.fromMe, remoteJid: jid });
   if (!isAllowed(jid, phone)) return;
-  const id = key.id;
+  const id = `${key.id}:${text}`;
   if (reacted.has(id)) return;
-  reacted.add(id); if (reacted.size > 1000) reacted.delete(reacted.values().next().value);
-  const quoted = imageCache.get(id);
-  await sock.sendMessage(jid, { text: "تم تسجيل الحركة ✏️" }, quoted ? { quoted } : undefined);
+  reacted.add(id); if (reacted.size > 2000) reacted.delete(reacted.values().next().value);
+  const quoted = imageCache.get(key.id);
+  await sock.sendMessage(jid, { text }, quoted ? { quoted } : undefined);
 };
 
 const silent = { level: "silent", trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return silent; } };
