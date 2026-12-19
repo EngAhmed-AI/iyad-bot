@@ -94,81 +94,125 @@ const getLogo = async () => {
 };
 
 const buildCardSvg = (card, date, time, logo) => {
-  const W = 1080;
+  const W = 1024;
   const lines = (card.lines && card.lines.length ? card.lines : [{ bal: 0, amount: "0.00", label: "" }]).slice(0, 6);
-  const rowH = lines.length === 1 ? 230 : 178;
-  const mainH = 150 + lines.length * rowH + 20;
-  const mainY = 330;
-  const noteY = mainY + mainH + 40;
-  const footY = noteY + 190;
-  const H = footY + 400;
+  const n = lines.length;
+  const withWallet = n <= 2;
+  const rowH = n === 1 ? 300 : n === 2 ? 270 : 210;
+  const cardY = 380;
+  const cardH = 140 + n * rowH + 10;
+  const noteY = cardY + cardH + 45;
+  const H = Math.max(1536, noteY + 140 + 420);
   const dateTxt = date.replace(/-/g, "/");
-  const logoImg = (x, y, s) => logo ? `<image href="${logo}" x="${x}" y="${y}" width="${s}" height="${s}"/>` : `<text x="${x + s / 2}" y="${y + s * 0.65}" font-family="Tajawal" font-weight="800" font-size="${s * 0.45}" fill="${NAVY}" text-anchor="middle">IF</text>`;
+  const name = String(card.officeName || "");
+  const nameSize = name.length > 14 ? 26 : name.length > 9 ? 32 : 38;
+  const isPal = /^\s*فلسطين/.test(name);
+  const flag = isPal
+    ? `<clipPath id="fl"><rect x="68" y="150" width="56" height="40" rx="6"/></clipPath>
+       <g clip-path="url(#fl)"><rect x="68" y="150" width="56" height="13.4" fill="#111"/><rect x="68" y="163.4" width="56" height="13.4" fill="#fff"/><rect x="68" y="176.8" width="56" height="13.4" fill="#1e8a3c"/><path d="M68 150L93 170 68 190z" fill="#d32f2f"/></g>`
+    : `<rect x="72" y="152" width="48" height="36" rx="8" fill="${NAVY}"/><rect x="82" y="161" width="9" height="9" fill="#f2d88a"/><rect x="101" y="161" width="9" height="9" fill="#f2d88a"/><rect x="82" y="175" width="28" height="7" fill="#f2d88a"/>`;
+  const logoImg = (x, y, w, h) => logo ? `<image href="${logo}" x="${x}" y="${y}" width="${w}" height="${h}" preserveAspectRatio="xMidYMid meet"/>` : `<text x="${x + w / 2}" y="${y + h * 0.65}" font-family="Tajawal" font-weight="800" font-size="${h * 0.45}" fill="${NAVY}" text-anchor="middle">IF</text>`;
+  const rowX0 = withWallet ? 450 : 70, rowX1 = 975;
   const rows = lines.map((l, i) => {
-    const top = mainY + 130 + i * rowH;
-    const single = lines.length === 1;
-    const h = rowH - 24;
+    const top = cardY + 130 + i * rowH;
     const zero = Math.abs(l.bal) < 0.005;
-    const col = zero ? "#6b7385" : l.bal > 0 ? "#c62828" : "#1b8a3a";
-    const soft = zero ? "#f1f3f7" : l.bal > 0 ? "#fdeeee" : "#eaf7ee";
-    const word = zero ? "مطابقة كاملة" : l.bal > 0 ? "عليكم" : "لكم";
-    const cy = top + h / 2;
-    const big = single ? 104 : 78;
+    const grn = "#1b9a3e", red = "#c62828";
+    const col = zero ? grn : l.bal > 0 ? red : grn;
+    const word = zero ? "تمت المطابقة بنجاح" : l.bal > 0 ? "عليكم" : "لكم";
+    const cx = (rowX0 + rowX1) / 2;
+    const amt = n === 1 ? 104 : n === 2 ? 86 : 70;
+    const pillH = n <= 2 ? 84 : 70;
+    const amtY = top + (n <= 2 ? 40 : 30) + amt * 0.9;
+    const pillY = amtY + 28;
+    const icon = zero
+      ? `<path d="M${rowX1 - 63} ${pillY + pillH / 2}l11 12 21 -24" fill="none" stroke="${col}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>`
+      : l.bal > 0
+        ? `<path d="M${rowX1 - 64} ${pillY + pillH / 2 - 8}l12 14 12 -14" fill="none" stroke="${col}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>`
+        : `<path d="M${rowX1 - 64} ${pillY + pillH / 2 + 8}l12 -14 12 14" fill="none" stroke="${col}" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>`;
+    const pw = rowX1 - rowX0 - 40;
     return `
-    <rect x="95" y="${top}" width="890" height="${h}" rx="30" fill="${soft}" stroke="${col}" stroke-opacity="0.25" stroke-width="2"/>
-    <rect x="955" y="${top + 22}" width="8" height="${h - 44}" rx="4" fill="${col}"/>
-    <text x="925" y="${cy - (single ? 14 : 6)}" font-family="Tajawal" font-weight="800" font-size="${single ? 46 : 40}" fill="${NAVY}" text-anchor="end" direction="rtl">${esc(l.label)}</text>
-    <text x="925" y="${cy + (single ? 44 : 36)}" font-family="Tajawal" font-weight="700" font-size="30" fill="${col}" text-anchor="end" direction="rtl">${word}</text>
-    <text x="520" y="${cy + big * 0.34}" font-family="Tajawal" font-weight="800" font-size="${big}" fill="${NAVY}" text-anchor="middle">${esc(l.amount)}</text>
-    <circle cx="190" cy="${cy}" r="${single ? 46 : 38}" fill="${col}"/>
-    <path d="${zero ? `M${190 - 18} ${cy}h36` : l.bal > 0 ? `M${190 - 16} ${cy - 8}l16 18 16 -18` : `M${190 - 16} ${cy + 8}l16 -18 16 18`}" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>`;
+    <text x="${rowX1 - 20}" y="${top + 8}" font-family="Tajawal" font-weight="800" font-size="40" fill="#5b6478" text-anchor="end" direction="rtl">${esc(l.label)}</text>
+    <text x="${cx - 4}" y="${amtY}" font-family="Tajawal" font-weight="800" font-size="${amt}" fill="${NAVY}" text-anchor="middle">${esc(l.amount)}</text>
+    <path d="M${rowX0 + 12} ${amtY - amt * 0.55}l-22 22 22 22" fill="none" stroke="${GOLD}" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" transform="translate(10 0)"/>
+    <path d="M${rowX1 - 12} ${amtY - amt * 0.55}l22 22 -22 22" fill="none" stroke="${GOLD}" stroke-width="9" stroke-linecap="round" stroke-linejoin="round" transform="translate(-34 0)"/>
+    <rect x="${rowX0 + 20}" y="${pillY}" width="${pw}" height="${pillH}" rx="${pillH / 2}" fill="${col}"/>
+    <circle cx="${rowX1 - 52}" cy="${pillY + pillH / 2}" r="${pillH * 0.33}" fill="#fff"/>
+    ${icon}
+    <text x="${rowX0 + 20 + pw / 2 - 20}" y="${pillY + pillH / 2 + 14}" font-family="Tajawal" font-weight="800" font-size="40" fill="#fff" text-anchor="middle" direction="rtl">${word}</text>`;
   }).join("");
+  const wy = cardY + cardH / 2;
+  const wallet = !withWallet ? "" : `
+  <g transform="translate(${60 + 150} ${wy + 10})">
+    <ellipse cx="0" cy="150" rx="150" ry="34" fill="#dfe8f7"/><ellipse cx="0" cy="138" rx="128" ry="26" fill="#fff" stroke="url(#gold)" stroke-width="4"/>
+    <circle cx="0" cy="-5" r="150" fill="none" stroke="url(#gold)" stroke-width="5" stroke-dasharray="620 400" transform="rotate(-70)"/>
+    <path d="M-95 -55l150 -40a14 14 0 0 1 17 10l8 28z" fill="#2a56b8"/>
+    <path d="M-100 -30l175 -34a14 14 0 0 1 17 11l10 40z" fill="#1c3f95"/>
+    <rect x="-125" y="-40" width="250" height="170" rx="30" fill="url(#navy)"/>
+    <rect x="-112" y="-27" width="224" height="144" rx="22" fill="none" stroke="#6f93de" stroke-width="2.5" stroke-dasharray="7 6"/>
+    <path d="M-60 40l32 34 70 -80" fill="none" stroke="url(#gold)" stroke-width="22" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="62" y="12" width="72" height="62" rx="20" fill="#16378a"/><circle cx="98" cy="43" r="11" fill="#e8c873" stroke="#a8812c" stroke-width="3"/>
+    <circle cx="102" cy="122" r="46" fill="#2fae4c" stroke="#fff" stroke-width="6"/>
+    <path d="M80 122l16 17 30 -35" fill="none" stroke="#fff" stroke-width="12" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M-150 -70l6 18 18 6 -18 6 -6 18 -6 -18 -18 -6 18 -6z" fill="${GOLD}"/>
+    <path d="M150 62l5 14 14 5 -14 5 -5 14 -5 -14 -14 -5 14 -5z" fill="${GOLD}"/>
+  </g>`;
+  const dots = (x0, y0, cols, rowsN, step, flip) => {
+    let s = "";
+    for (let r = 0; r < rowsN; r++) for (let c = 0; c < cols; c++) {
+      const k = (cols - c) / cols; const rad = Math.max(0.6, 3.6 * k * (1 - r / rowsN));
+      s += `<circle cx="${x0 + (flip ? -1 : 1) * c * step}" cy="${y0 + r * step}" r="${rad.toFixed(1)}" fill="#4f7fd6" opacity="0.55"/>`;
+    }
+    return s;
+  };
+  const by = H - 330;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#eaf0fb"/><stop offset="1" stop-color="#f8faff"/></linearGradient>
-    <linearGradient id="navy" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b2a6b"/><stop offset="1" stop-color="#1c4fb0"/></linearGradient>
-    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#a8812c"/><stop offset="0.5" stop-color="#e8c873"/><stop offset="1" stop-color="#a8812c"/></linearGradient>
-    <filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0b2a6b" flood-opacity="0.15"/></filter>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e6eefb"/><stop offset="0.5" stop-color="#f5f8ff"/><stop offset="1" stop-color="#dfe9fa"/></linearGradient>
+    <linearGradient id="navy" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b2a6b"/><stop offset="1" stop-color="#2358b8"/></linearGradient>
+    <linearGradient id="navy2" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#0a2360"/><stop offset="1" stop-color="#164a9e"/></linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#a8812c"/><stop offset="0.5" stop-color="#f0d48a"/><stop offset="1" stop-color="#a8812c"/></linearGradient>
+    <filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0b2a6b" flood-opacity="0.14"/></filter>
   </defs>
   <rect width="${W}" height="${H}" fill="url(#bg)"/>
-  <path d="M0 0H${W}V150C800 250 520 120 0 230Z" fill="url(#navy)" opacity="0.95"/>
-  <path d="M0 220C420 110 720 250 ${W} 120" fill="none" stroke="url(#gold)" stroke-width="7"/>
-  <path d="M0 ${H - 190}C300 ${H - 120} 600 ${H - 260} ${W} ${H - 150}V${H}H0Z" fill="url(#navy)"/>
-  <path d="M0 ${H - 205}C300 ${H - 135} 600 ${H - 275} ${W} ${H - 165}" fill="none" stroke="url(#gold)" stroke-width="7"/>
-
+  <!-- top waves -->
+  <path d="M0 0H${W}V24C760 30 560 130 330 104C200 90 90 70 0 150Z" fill="url(#navy2)"/>
+  <path d="M0 150C90 70 200 90 330 104C560 130 760 30 ${W} 24" fill="none" stroke="url(#gold)" stroke-width="9"/>
+  <path d="M0 168C120 100 220 120 340 126C560 150 780 60 ${W} 52" fill="none" stroke="url(#gold)" stroke-width="3" opacity="0.7"/>
+  ${dots(W - 20, 300, 14, 7, 18, true)}
   <!-- header -->
-  <rect x="650" y="62" width="370" height="150" rx="34" fill="#fff" filter="url(#sh)"/>
-  <text x="975" y="128" font-family="Tajawal" font-weight="800" font-size="56" fill="${NAVY}" text-anchor="end" direction="rtl">${esc(card.officeName)}</text>
-  <text x="975" y="180" font-family="Tajawal" font-weight="500" font-size="28" fill="#5b6478" text-anchor="end" direction="rtl">التاريخ: ${dateTxt}  ${time.slice(0, 5)}</text>
-  <circle cx="150" cy="135" r="76" fill="#fff" stroke="url(#gold)" stroke-width="6"/>
-  ${logoImg(84, 69, 132)}
-  <text x="250" y="118" font-family="Tajawal" font-weight="800" font-size="40" fill="#fff" direction="rtl">${esc(card.brandShort || "مكتب إياد للصرافة")}</text>
-  <text x="250" y="170" font-family="Tajawal" font-weight="500" font-size="30" fill="#f2d88a" direction="rtl">${esc(card.brandSub || "IYAD FOR EXCHANGE")}</text>
+  <rect x="55" y="130" width="300" height="150" rx="36" fill="#fff" filter="url(#sh)"/>
+  ${flag}
+  <text x="325" y="190" font-family="Tajawal" font-weight="800" font-size="${nameSize}" fill="${NAVY}" text-anchor="end" direction="rtl">${esc(name)}</text>
+  <rect x="72" y="214" width="38" height="38" rx="7" fill="none" stroke="${GOLD}" stroke-width="4"/><path d="M72 228h38" stroke="${GOLD}" stroke-width="4"/><path d="M82 208v10M100 208v10" stroke="${GOLD}" stroke-width="4" stroke-linecap="round"/>
+  <text x="325" y="250" font-family="Tajawal" font-weight="700" font-size="34" fill="${NAVY}" text-anchor="end">${dateTxt}</text>
+  <text x="325" y="272" font-family="Tajawal" font-weight="500" font-size="20" fill="#7a8397" text-anchor="end" opacity="0">${time.slice(0, 5)}</text>
+  ${logoImg(505, 128, 118, 146)}
+  <rect x="648" y="150" width="3" height="110" fill="${GOLD}"/>
+  <text x="990" y="205" font-family="Tajawal" font-weight="800" font-size="35" fill="${NAVY}" text-anchor="end">IYAD-FOR-EXCHANGE</text>
+  <text x="990" y="255" font-family="Tajawal" font-weight="700" font-size="27" fill="#b4881f" text-anchor="end" direction="rtl">إياد للصرافة والحوالات المالية</text>
 
   <!-- main card -->
-  <rect x="60" y="${mainY}" width="960" height="${mainH}" rx="40" fill="#fff" filter="url(#sh)"/>
-  <rect x="60" y="${mainY}" width="960" height="${mainH}" rx="40" fill="none" stroke="#dbe3f3" stroke-width="2"/>
-  <text x="900" y="${mainY + 90}" font-family="Tajawal" font-weight="800" font-size="46" fill="${NAVY}" text-anchor="end" direction="rtl">${esc(card.title || "صافي الرصيد الحالي المقيد لدينا")}</text>
+  <rect x="35" y="${cardY}" width="954" height="${cardH}" rx="48" fill="#f8faff" filter="url(#sh)"/>
+  <rect x="35" y="${cardY}" width="954" height="${cardH}" rx="48" fill="none" stroke="#d3def3" stroke-width="2.5"/>
+  <text x="940" y="${cardY + 92}" font-family="Tajawal" font-weight="800" font-size="56" fill="${NAVY}" text-anchor="end" direction="rtl">${esc(card.title || "مطابقة تنفيذ التحويل")}</text>
+  ${wallet}
   ${rows}
 
   <!-- notice -->
-  <rect x="60" y="${noteY}" width="960" height="150" rx="75" fill="#eaf1fd" stroke="#cdd9f0" stroke-width="2"/>
-  <circle cx="965" cy="${noteY + 75}" r="34" fill="${NAVY}"/>
-  <text x="965" y="${noteY + 90}" font-family="Tajawal" font-weight="800" font-size="44" fill="#fff" text-anchor="middle">i</text>
-  <rect x="918" y="${noteY + 35}" width="4" height="80" fill="${GOLD}"/>
-  <text x="890" y="${noteY + 68}" font-family="Tajawal" font-weight="500" font-size="31" fill="#1f2a44" text-anchor="end" direction="rtl">${esc(card.note1)}</text>
-  <text x="890" y="${noteY + 115}" font-family="Tajawal" font-weight="500" font-size="31" fill="#1f2a44" text-anchor="end" direction="rtl">${esc(card.note2)}</text>
+  <rect x="35" y="${noteY}" width="954" height="140" rx="70" fill="#eef3fd" stroke="#c9d7f0" stroke-width="2.5" filter="url(#sh)"/>
+  <circle cx="925" cy="${noteY + 70}" r="40" fill="url(#navy)"/>
+  <text x="925" y="${noteY + 87}" font-family="Tajawal" font-weight="800" font-size="52" fill="#fff" text-anchor="middle" font-style="italic">i</text>
+  <rect x="868" y="${noteY + 32}" width="3" height="76" fill="${GOLD}"/>
+  <text x="840" y="${noteY + 84}" font-family="Tajawal" font-weight="700" font-size="32" fill="#14224a" text-anchor="end" direction="rtl">${esc(card.note || "يرجى مراجعة رصيدك وبيانات التحويل خلال 24 ساعة")}</text>
 
-  <!-- footer -->
-  <text x="100" y="${footY + 40}" font-family="Tajawal" font-weight="800" font-size="52" fill="${NAVY}" direction="rtl" text-anchor="start">${esc(card.brandShort || "مكتب إياد للصرافة")}</text>
-  <text x="100" y="${footY + 98}" font-family="Tajawal" font-weight="800" font-size="38" fill="${GOLD}" direction="rtl" text-anchor="start">توقيع معتمد</text>
-  <circle cx="900" cy="${footY + 130}" r="128" fill="#fff" stroke="${NAVY}" stroke-width="5"/>
-  <circle cx="900" cy="${footY + 130}" r="112" fill="none" stroke="url(#gold)" stroke-width="5"/>
-  ${logoImg(840, footY + 12, 120)}
-  <text x="900" y="${footY + 170}" font-family="Tajawal" font-weight="800" font-size="30" fill="${NAVY}" text-anchor="middle" direction="rtl">مكتب إياد</text>
-  ${[0, 1, 2, 3, 4].map((i) => { const x = 836 + i * 32, y = footY + 196; return `<polygon transform="translate(${x} ${y})" points="0,-14 4,-4 15,-4 6,3 9,14 0,7 -9,14 -6,3 -15,-4 -4,-4" fill="${GOLD}"/>`; }).join("")}
-  <text x="540" y="${H - 78}" font-family="Tajawal" font-weight="700" font-size="34" fill="#f2d88a" text-anchor="middle" direction="rtl">${esc(card.slogan || "ثقتكم مسؤوليتنا")}</text>
-  <text x="540" y="${H - 34}" font-family="Tajawal" font-weight="500" font-size="24" fill="#fff" text-anchor="middle">© ${date.slice(0, 4)} IYAD FOR EXCHANGE</text>
+  <!-- bottom waves -->
+  ${dots(30, by - 80, 14, 7, 18, false)}
+  <path d="M0 ${by + 40}C220 ${by - 60} 480 ${by + 90} ${W} ${by - 90}V${H}H0Z" fill="#cfdcf4" opacity="0.7"/>
+  <path d="M0 ${by + 130}C260 ${by + 20} 560 ${by + 190} ${W} ${by + 10}V${H}H0Z" fill="url(#navy2)"/>
+  <path d="M0 ${by + 118}C260 ${by + 8} 560 ${by + 178} ${W} ${by - 2}" fill="none" stroke="url(#gold)" stroke-width="10"/>
+  <path d="M0 ${by + 90}C260 ${by - 20} 560 ${by + 150} ${W} ${by - 30}" fill="none" stroke="url(#gold)" stroke-width="3" opacity="0.7"/>
+  <path d="M0 ${by + 230}C300 ${by + 150} 620 ${by + 260} ${W} ${by + 120}V${H}H0Z" fill="#071b4d"/>
+  <text x="512" y="${H - 50}" font-family="Tajawal" font-weight="500" font-size="26" fill="#9db5e8" text-anchor="middle">© ${date.slice(0, 4)} IYAD FOR EXCHANGE  ·  ${time.slice(0, 5)}</text>
 </svg>`;
 };
 
@@ -176,7 +220,7 @@ const renderCard = async (card, date, time) => {
   const { Resvg } = await import("@resvg/resvg-js");
   const fontFiles = await loadFonts();
   const svg = buildCardSvg(card, date, time, await getLogo());
-  return new Resvg(svg, { font: { fontFiles, loadSystemFonts: false, defaultFontFamily: "Tajawal" }, fitTo: { mode: "width", value: 1080 } }).render().asPng();
+  return new Resvg(svg, { font: { fontFiles, loadSystemFonts: false, defaultFontFamily: "Tajawal" }, fitTo: { mode: "width", value: 1024 } }).render().asPng();
 };
 
 // ---------- socket ----------
