@@ -1,6 +1,7 @@
 // IYAD FOR EXCHANGE - always-on WhatsApp listener bot.
 // Env: SERVER_URL, BOT_SECRET, OWNER_NUMBERS (comma separated, digits), PAIR_KEY (optional), PORT
 import http from "node:http";
+import fs from "node:fs/promises";
 import makeWASocket, { initAuthCreds, BufferJSON, proto, Browsers, DisconnectReason, fetchLatestBaileysVersion } from "@whiskeysockets/baileys";
 
 const SERVER = (process.env.SERVER_URL || "").replace(/\/$/, "");
@@ -71,6 +72,113 @@ const hebron = (d = new Date()) => {
 };
 const getSnapshot = async () => { try { return JSON.parse(await api("snapshot")); } catch { return {}; } };
 
+// ---------- reconciliation image card (SVG -> PNG) ----------
+const FONT_BASE = "https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/";
+const fontFiles = {};
+const loadFonts = async () => {
+  for (const f of ["Tajawal-Medium", "Tajawal-Bold", "Tajawal-ExtraBold"]) {
+    if (fontFiles[f]) continue;
+    const path = `/tmp/${f}.ttf`;
+    try { await fs.access(path); } catch { const r = await fetch(`${FONT_BASE}${f}.ttf`); if (!r.ok) throw new Error(`font ${f} ${r.status}`); await fs.writeFile(path, Buffer.from(await r.arrayBuffer())); }
+    fontFiles[f] = path;
+  }
+  return Object.values(fontFiles);
+};
+const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const NAVY = "#0b2a6b", GOLD = "#c9a24a";
+let logoUri = null;
+const getLogo = async () => {
+  if (logoUri !== null) return logoUri;
+  try { logoUri = "data:image/png;base64," + (await fs.readFile(new URL("./logo.png", import.meta.url))).toString("base64"); } catch { logoUri = ""; }
+  return logoUri;
+};
+
+const buildCardSvg = (card, date, time, logo) => {
+  const W = 1080;
+  const lines = (card.lines && card.lines.length ? card.lines : [{ bal: 0, amount: "0.00", label: "" }]).slice(0, 6);
+  const rowH = lines.length === 1 ? 230 : 178;
+  const mainH = 150 + lines.length * rowH + 20;
+  const mainY = 330;
+  const noteY = mainY + mainH + 40;
+  const footY = noteY + 190;
+  const H = footY + 400;
+  const dateTxt = date.replace(/-/g, "/");
+  const logoImg = (x, y, s) => logo ? `<image href="${logo}" x="${x}" y="${y}" width="${s}" height="${s}"/>` : `<text x="${x + s / 2}" y="${y + s * 0.65}" font-family="Tajawal" font-weight="800" font-size="${s * 0.45}" fill="${NAVY}" text-anchor="middle">IF</text>`;
+  const rows = lines.map((l, i) => {
+    const top = mainY + 130 + i * rowH;
+    const single = lines.length === 1;
+    const h = rowH - 24;
+    const zero = Math.abs(l.bal) < 0.005;
+    const col = zero ? "#6b7385" : l.bal > 0 ? "#c62828" : "#1b8a3a";
+    const soft = zero ? "#f1f3f7" : l.bal > 0 ? "#fdeeee" : "#eaf7ee";
+    const word = zero ? "مطابقة كاملة" : l.bal > 0 ? "عليكم" : "لكم";
+    const cy = top + h / 2;
+    const big = single ? 104 : 78;
+    return `
+    <rect x="95" y="${top}" width="890" height="${h}" rx="30" fill="${soft}" stroke="${col}" stroke-opacity="0.25" stroke-width="2"/>
+    <rect x="955" y="${top + 22}" width="8" height="${h - 44}" rx="4" fill="${col}"/>
+    <text x="925" y="${cy - (single ? 14 : 6)}" font-family="Tajawal" font-weight="800" font-size="${single ? 46 : 40}" fill="${NAVY}" text-anchor="end" direction="rtl">${esc(l.label)}</text>
+    <text x="925" y="${cy + (single ? 44 : 36)}" font-family="Tajawal" font-weight="700" font-size="30" fill="${col}" text-anchor="end" direction="rtl">${word}</text>
+    <text x="520" y="${cy + big * 0.34}" font-family="Tajawal" font-weight="800" font-size="${big}" fill="${NAVY}" text-anchor="middle">${esc(l.amount)}</text>
+    <circle cx="190" cy="${cy}" r="${single ? 46 : 38}" fill="${col}"/>
+    <path d="${zero ? `M${190 - 18} ${cy}h36` : l.bal > 0 ? `M${190 - 16} ${cy - 8}l16 18 16 -18` : `M${190 - 16} ${cy + 8}l16 -18 16 18`}" fill="none" stroke="#fff" stroke-width="9" stroke-linecap="round" stroke-linejoin="round"/>`;
+  }).join("");
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#eaf0fb"/><stop offset="1" stop-color="#f8faff"/></linearGradient>
+    <linearGradient id="navy" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#0b2a6b"/><stop offset="1" stop-color="#1c4fb0"/></linearGradient>
+    <linearGradient id="gold" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#a8812c"/><stop offset="0.5" stop-color="#e8c873"/><stop offset="1" stop-color="#a8812c"/></linearGradient>
+    <filter id="sh" x="-10%" y="-10%" width="120%" height="130%"><feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#0b2a6b" flood-opacity="0.15"/></filter>
+  </defs>
+  <rect width="${W}" height="${H}" fill="url(#bg)"/>
+  <path d="M0 0H${W}V150C800 250 520 120 0 230Z" fill="url(#navy)" opacity="0.95"/>
+  <path d="M0 220C420 110 720 250 ${W} 120" fill="none" stroke="url(#gold)" stroke-width="7"/>
+  <path d="M0 ${H - 190}C300 ${H - 120} 600 ${H - 260} ${W} ${H - 150}V${H}H0Z" fill="url(#navy)"/>
+  <path d="M0 ${H - 205}C300 ${H - 135} 600 ${H - 275} ${W} ${H - 165}" fill="none" stroke="url(#gold)" stroke-width="7"/>
+
+  <!-- header -->
+  <rect x="650" y="62" width="370" height="150" rx="34" fill="#fff" filter="url(#sh)"/>
+  <text x="975" y="128" font-family="Tajawal" font-weight="800" font-size="56" fill="${NAVY}" text-anchor="end" direction="rtl">${esc(card.officeName)}</text>
+  <text x="975" y="180" font-family="Tajawal" font-weight="500" font-size="28" fill="#5b6478" text-anchor="end" direction="rtl">التاريخ: ${dateTxt}  ${time.slice(0, 5)}</text>
+  <circle cx="150" cy="135" r="76" fill="#fff" stroke="url(#gold)" stroke-width="6"/>
+  ${logoImg(84, 69, 132)}
+  <text x="250" y="118" font-family="Tajawal" font-weight="800" font-size="40" fill="#fff" direction="rtl">${esc(card.brandShort || "مكتب إياد للصرافة")}</text>
+  <text x="250" y="170" font-family="Tajawal" font-weight="500" font-size="30" fill="#f2d88a" direction="rtl">${esc(card.brandSub || "IYAD FOR EXCHANGE")}</text>
+
+  <!-- main card -->
+  <rect x="60" y="${mainY}" width="960" height="${mainH}" rx="40" fill="#fff" filter="url(#sh)"/>
+  <rect x="60" y="${mainY}" width="960" height="${mainH}" rx="40" fill="none" stroke="#dbe3f3" stroke-width="2"/>
+  <text x="900" y="${mainY + 90}" font-family="Tajawal" font-weight="800" font-size="46" fill="${NAVY}" text-anchor="end" direction="rtl">${esc(card.title || "صافي الرصيد الحالي المقيد لدينا")}</text>
+  ${rows}
+
+  <!-- notice -->
+  <rect x="60" y="${noteY}" width="960" height="150" rx="75" fill="#eaf1fd" stroke="#cdd9f0" stroke-width="2"/>
+  <circle cx="965" cy="${noteY + 75}" r="34" fill="${NAVY}"/>
+  <text x="965" y="${noteY + 90}" font-family="Tajawal" font-weight="800" font-size="44" fill="#fff" text-anchor="middle">i</text>
+  <rect x="918" y="${noteY + 35}" width="4" height="80" fill="${GOLD}"/>
+  <text x="890" y="${noteY + 68}" font-family="Tajawal" font-weight="500" font-size="31" fill="#1f2a44" text-anchor="end" direction="rtl">${esc(card.note1)}</text>
+  <text x="890" y="${noteY + 115}" font-family="Tajawal" font-weight="500" font-size="31" fill="#1f2a44" text-anchor="end" direction="rtl">${esc(card.note2)}</text>
+
+  <!-- footer -->
+  <text x="100" y="${footY + 40}" font-family="Tajawal" font-weight="800" font-size="52" fill="${NAVY}" direction="rtl" text-anchor="start">${esc(card.brandShort || "مكتب إياد للصرافة")}</text>
+  <text x="100" y="${footY + 98}" font-family="Tajawal" font-weight="800" font-size="38" fill="${GOLD}" direction="rtl" text-anchor="start">توقيع معتمد</text>
+  <circle cx="900" cy="${footY + 130}" r="128" fill="#fff" stroke="${NAVY}" stroke-width="5"/>
+  <circle cx="900" cy="${footY + 130}" r="112" fill="none" stroke="url(#gold)" stroke-width="5"/>
+  ${logoImg(840, footY + 12, 120)}
+  <text x="900" y="${footY + 170}" font-family="Tajawal" font-weight="800" font-size="30" fill="${NAVY}" text-anchor="middle" direction="rtl">مكتب إياد</text>
+  ${[0, 1, 2, 3, 4].map((i) => { const x = 836 + i * 32, y = footY + 196; return `<polygon transform="translate(${x} ${y})" points="0,-14 4,-4 15,-4 6,3 9,14 0,7 -9,14 -6,3 -15,-4 -4,-4" fill="${GOLD}"/>`; }).join("")}
+  <text x="540" y="${H - 78}" font-family="Tajawal" font-weight="700" font-size="34" fill="#f2d88a" text-anchor="middle" direction="rtl">${esc(card.slogan || "ثقتكم مسؤوليتنا")}</text>
+  <text x="540" y="${H - 34}" font-family="Tajawal" font-weight="500" font-size="24" fill="#fff" text-anchor="middle">© ${date.slice(0, 4)} IYAD FOR EXCHANGE</text>
+</svg>`;
+};
+
+const renderCard = async (card, date, time) => {
+  const { Resvg } = await import("@resvg/resvg-js");
+  const fontFiles = await loadFonts();
+  const svg = buildCardSvg(card, date, time, await getLogo());
+  return new Resvg(svg, { font: { fontFiles, loadSystemFonts: false, defaultFontFamily: "Tajawal" }, fitTo: { mode: "width", value: 1080 } }).render().asPng();
+};
+
 // ---------- socket ----------
 let sock = null, auth = null, starting = false, status = "starting", pairPhone = null, pairCode = null;
 const imageCache = new Map(); // msg id -> message (group images)
@@ -116,6 +224,14 @@ const handleText = async (m) => {
   let out = g.message;
   if (snap.dateTok) out = out.split(snap.dateTok).join(date);
   if (snap.timeTok) out = out.split(snap.timeTok).join(time);
+  if (g.card) {
+    try {
+      const png = await renderCard(g.card, date, time);
+      const cap = (g.card.lines || []).map((l) => `${l.bal > 0 ? "عليكم" : l.bal < 0 ? "لكم" : "خالص"}: ${l.amount} ${l.label}`).join("\n");
+      await sock.sendMessage(jid, { image: png, caption: `*${g.card.officeName}*\n${cap}\n${date} ${time.slice(0, 5)}` });
+      return;
+    } catch (e) { console.log("card:", e.message); }
+  }
   await sock.sendMessage(jid, { text: out });
 };
 

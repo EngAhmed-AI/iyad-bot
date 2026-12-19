@@ -3,7 +3,14 @@
   "version": "1.0.0",
   "type": "module",
   "private": true,
-  "scripts": { "start": "node index.js" },
-  "engines": { "node": ">=20" },
-  "dependencies": { "@whiskeysockets/baileys": "^7.2.3" }
+  "scripts": {
+    "start": "node index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@resvg/resvg-js": "^2.6.2",
+    "@whiskeysockets/baileys": "^7.2.3"
+  }
 }
