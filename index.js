@@ -1,6 +1,7 @@
 // IYAD FOR EXCHANGE - always-on WhatsApp listener bot.
 // Env: SERVER_URL, BOT_SECRET, OWNER_NUMBERS (comma separated, digits), PAIR_KEY (optional), PORT
 import http from "node:http";
+import crypto from "node:crypto";
 import fs from "node:fs/promises";
 import makeWASocket, { initAuthCreds, BufferJSON, proto, Browsers, DisconnectReason, fetchLatestBaileysVersion } from "@whiskeysockets/baileys";
 
@@ -21,21 +22,34 @@ const api = async (kind, body) => {
   return body === undefined ? r.text() : null;
 };
 
-// ---------- auth state stored on the server ----------
+// ---------- storage: local disk first (no limits), rare best-effort backup to the server ----------
+const DATA = "/tmp/iyad-data";
+await fs.mkdir(DATA, { recursive: true }).catch(() => {});
+const readLocal = async (name) => { try { return await fs.readFile(`${DATA}/${name}.json`, "utf8"); } catch { return null; } };
+const writeLocal = (name, text) => fs.writeFile(`${DATA}/${name}.json`, text).catch((e) => console.log("local save:", e.message));
+const remoteDirty = new Set();
+const BACKUP_MS = 30 * 60 * 1000;
+let backupFns = {};
+const backupNow = async () => {
+  for (const kind of [...remoteDirty]) {
+    try { await api(kind, await backupFns[kind]()); remoteDirty.delete(kind); } catch (e) { console.log("backup", kind, e.message); }
+  }
+};
+setInterval(() => { backupNow().catch(() => {}); }, BACKUP_MS);
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => { backupNow().finally(() => process.exit(0)); setTimeout(() => process.exit(0), 8000); });
+
 const loadAuth = async () => {
   let data = {};
-  try { data = JSON.parse(await api("auth"), BufferJSON.reviver) || {}; } catch (e) { console.log("auth load:", e.message); }
+  const local = await readLocal("auth");
+  if (local) { try { data = JSON.parse(local, BufferJSON.reviver) || {}; console.log("auth: restored from local disk"); } catch { /* ignore */ } }
+  else { try { data = JSON.parse(await api("auth"), BufferJSON.reviver) || {}; if (data.creds) console.log("auth: restored from server backup"); } catch (e) { console.log("auth load:", e.message); } }
   const creds = data.creds || initAuthCreds();
   const keys = data.keys || {};
-  let timer = null, saving = false, dirty = false;
-  const flush = async () => {
-    if (saving) { dirty = true; return; }
-    saving = true;
-    try { await api("auth", JSON.stringify({ creds, keys }, BufferJSON.replacer)); } catch (e) { console.log("auth save:", e.message); }
-    saving = false;
-    if (dirty) { dirty = false; touch(); }
-  };
-  const touch = () => { clearTimeout(timer); timer = setTimeout(flush, 3000); };
+  let timer = null;
+  const serialize = () => JSON.stringify({ creds, keys }, BufferJSON.replacer);
+  backupFns.auth = async () => serialize();
+  const flush = async () => { await writeLocal("auth", serialize()); remoteDirty.add("auth"); };
+  const touch = () => { clearTimeout(timer); timer = setTimeout(flush, 1500); };
   const state = {
     creds,
     keys: {
@@ -63,14 +77,30 @@ const loadAuth = async () => {
 
 // ---------- admins state ----------
 let admins = {}; // { [groupJid]: [phoneDigits] }
-const loadAdmins = async () => { try { admins = JSON.parse(await api("state")).admins || {}; } catch { admins = {}; } };
-const saveAdmins = () => api("state", JSON.stringify({ admins })).catch((e) => console.log("state save:", e.message));
+backupFns.state = async () => JSON.stringify({ admins });
+const loadAdmins = async () => {
+  const local = await readLocal("state");
+  if (local) { try { admins = JSON.parse(local).admins || {}; return; } catch { /* ignore */ } }
+  try { admins = JSON.parse(await api("state")).admins || {}; } catch { admins = {}; }
+};
+const saveAdmins = async () => { await writeLocal("state", JSON.stringify({ admins })); remoteDirty.add("state"); };
+
+// ---------- snapshot pushed by the app (kept in memory + local disk) ----------
+let snapMem = null;
+backupFns.snapshot = async () => JSON.stringify(snapMem || {});
+const setSnapshot = async (text) => { snapMem = JSON.parse(text); await writeLocal("snapshot", text); remoteDirty.add("snapshot"); };
 
 const hebron = (d = new Date()) => {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Hebron", hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(d).map((x) => [x.type, x.value]));
   return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour === "24" ? "00" : p.hour}:${p.minute}:${p.second}` };
 };
-const getSnapshot = async () => { try { return JSON.parse(await api("snapshot")); } catch { return {}; } };
+const getSnapshot = async () => {
+  if (snapMem) return snapMem;
+  const local = await readLocal("snapshot");
+  if (local) { try { snapMem = JSON.parse(local); return snapMem; } catch { /* ignore */ } }
+  try { const j = JSON.parse(await api("snapshot")); if (j && j.groups) { snapMem = j; return j; } } catch { /* ignore */ }
+  return { _failed: true };
+};
 
 // ---------- reconciliation image card (SVG -> PNG) ----------
 const FONT_BASE = "https://raw.githubusercontent.com/google/fonts/main/ofl/tajawal/";
@@ -263,7 +293,9 @@ const handleText = async (m) => {
   if (!isAllowed(jid, phone)) return;
   const snap = await getSnapshot();
   const g = snap.groups?.[jid];
-  if (!g) { await sock.sendMessage(jid, { text: "هاد القروب مش مربوط بمكتب بالبرنامج ⚠️" }, { quoted: m }); return; }
+  // Never post error messages in the group: on any problem stay silent and only log.
+  if (snap._failed) { console.log("snapshot unavailable, staying silent"); return; }
+  if (!g) { console.log("no group match", jid, "published:", Object.keys(snap.groups || {})); return; }
   const { date, time } = hebron();
   let out = g.message;
   if (snap.dateTok) out = out.split(snap.dateTok).join(date);
@@ -339,6 +371,33 @@ http.createServer(async (req, res) => {
     }
     if (pairCode) return res.end(page(`<h2>كود الربط</h2><div style="font-size:36px;letter-spacing:6px;font-weight:bold;direction:ltr">${pairCode.match(/.{1,4}/g).join("-")}</div><p>واتساب ← الأجهزة المرتبطة ← ربط برقم الهاتف ← دخّل الكود بسرعة</p>`));
     return res.end(page(`<h2>ربط البوت</h2><form><input type=hidden name=key value="${PAIR_KEY}"><input name=phone placeholder="972592331778" style="padding:10px;width:100%;box-sizing:border-box;direction:ltr"><br><br><button style="padding:10px 20px">اطلب الكود</button></form>`));
+  }
+  // ---- app -> bot API (secret protected) ----
+  if (["/snapshot", "/groups", "/send", "/status"].includes(u.pathname)) {
+    const given = req.headers["x-bot-secret"] || "";
+    if (given.length !== SECRET.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(SECRET))) { res.writeHead(403); return res.end("forbidden"); }
+    const send = (code, obj) => { res.writeHead(code, { "content-type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); };
+    try {
+      if (u.pathname === "/status") return send(200, { linked: status === "connected", me: sock?.user?.id?.split(":")[0]?.split("@")[0] });
+      if (u.pathname === "/snapshot") {
+        let b0 = ""; for await (const c of req) { b0 += c; if (b0.length > 4_000_000) return send(413, { error: "too large" }); }
+        await setSnapshot(JSON.parse(b0).snapshot); return send(200, { ok: true });
+      }
+      if (status !== "connected" || !sock) return send(503, { error: "البوت مش متصل حالياً" });
+      if (u.pathname === "/groups") {
+        const all = await sock.groupFetchAllParticipating();
+        return send(200, { groups: Object.values(all).map((g) => ({ id: g.id, name: g.subject, size: g.participants?.length || 0 })).sort((x, y) => x.name.localeCompare(y.name, "ar")) });
+      }
+      let body = ""; for await (const c of req) { body += c; if (body.length > 8_000_000) { return send(413, { error: "too large" }); } }
+      const j = JSON.parse(body || "{}");
+      if (u.pathname === "/send") {
+        if (!j.jid) return send(400, { error: "القروب مطلوب" });
+        if (j.image) await sock.sendMessage(j.jid, { image: Buffer.from(j.image, "base64"), caption: j.caption || undefined });
+        else if (j.text) await sock.sendMessage(j.jid, { text: String(j.text).slice(0, 4000) });
+        else return send(400, { error: "لا يوجد محتوى" });
+        return send(200, { ok: true });
+      }
+    } catch (e) { console.log("api:", e.message); return send(500, { error: e.message }); }
   }
   res.writeHead(404); res.end("not found");
 }).listen(PORT, () => console.log("listening", PORT));
