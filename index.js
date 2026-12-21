@@ -273,7 +273,13 @@ const renderCard = async (card, date, time) => {
 };
 
 // ---------- socket ----------
-let sock = null, auth = null, starting = false, status = "starting", pairPhone = null, pairCode = null;
+let sock = null, auth = null, starting = false, status = "starting", pairPhone = null, pairCode = null, pairAt = 0, pairWanted = 0;
+const PAIR_PHONE = (process.env.PAIR_PHONE || "972592331778").replace(/\D/g, "");
+// request a fresh pairing code on the CURRENT socket (a code dies with the socket that made it)
+const makePairCode = async () => {
+  if (!sock || sock.authState.creds.registered || status === "connected") return;
+  try { pairCode = await sock.requestPairingCode(PAIR_PHONE); pairAt = Date.now(); status = "pairing"; console.log("pairing code ready"); } catch (e) { console.log("pair:", e.message); }
+};
 const imageCache = new Map(); // msg id -> message (group images)
 const reacted = new Set();
 const norm = (s) => (s || "").replace(/[\u064B-\u065F\u0640\u200f\u200e]/g, "").replace(/\s+/g, " ").trim();
@@ -361,17 +367,14 @@ const start = async () => {
       if (u.connection === "open") { status = "connected"; pairCode = null; console.log("connected as", sock.user?.id); auth.flush(); }
       if (u.connection === "close") {
         const code = u.lastDisconnect?.error?.output?.statusCode;
-        status = "closed";
+        status = "closed"; pairCode = null;
         console.log("closed", code);
         starting = false;
         if (code === DisconnectReason.loggedOut) { await auth.reset(); status = "logged_out"; auth = null; }
         setTimeout(start, code === DisconnectReason.restartRequired ? 500 : 5000);
       }
     });
-    if (!sock.authState.creds.registered && pairPhone) {
-      const phone = pairPhone; pairPhone = null;
-      setTimeout(async () => { try { pairCode = await sock.requestPairingCode(phone); status = "pairing"; console.log("pairing code ready"); } catch (e) { console.log("pair:", e.message); } }, 3000);
-    }
+    if (!sock.authState.creds.registered && Date.now() - pairWanted < 5 * 60 * 1000) setTimeout(makePairCode, 3000);
   } catch (e) { console.log("start:", e.message); starting = false; setTimeout(start, 8000); }
 };
 
@@ -382,14 +385,13 @@ http.createServer(async (req, res) => {
   if (u.pathname === "/health") { res.writeHead(200, { "content-type": "text/plain" }); return res.end(`ok ${status}`); }
   if (u.pathname === "/pair") {
     if (u.searchParams.get("key") !== PAIR_KEY) { res.writeHead(403); return res.end("forbidden"); }
-    const phone = (u.searchParams.get("phone") || "").replace(/\D/g, "");
     res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+    const refresh = '<meta http-equiv="refresh" content="6">';
     if (status === "connected") return res.end(page("<h2>✅ البوت مربوط وشغال</h2>"));
-    if (phone && !pairCode && sock && !sock.authState.creds.registered) {
-      try { pairCode = await sock.requestPairingCode(phone); status = "pairing"; } catch (e) { return res.end(page(`<p>خطأ: ${e.message}</p><p><a href="">جرب مرة تانية</a></p>`)); }
-    }
-    if (pairCode) return res.end(page(`<h2>كود الربط</h2><div style="font-size:36px;letter-spacing:6px;font-weight:bold;direction:ltr">${pairCode.match(/.{1,4}/g).join("-")}</div><p>واتساب ← الأجهزة المرتبطة ← ربط برقم الهاتف ← دخّل الكود بسرعة</p>`));
-    return res.end(page(`<h2>ربط البوت</h2><form><input type=hidden name=key value="${PAIR_KEY}"><input name=phone placeholder="972592331778" style="padding:10px;width:100%;box-sizing:border-box;direction:ltr"><br><br><button style="padding:10px 20px">اطلب الكود</button></form>`));
+    pairWanted = Date.now();
+    if (!pairCode || Date.now() - pairAt > 120 * 1000) { await makePairCode(); }
+    if (pairCode) return res.end(page(`${refresh}<h2>كود الربط</h2><div style="font-size:36px;letter-spacing:6px;font-weight:bold;direction:ltr">${pairCode.match(/.{1,4}/g).join("-")}</div><p>واتساب ← الأجهزة المرتبطة ← ربط جهاز ← الربط برقم الهاتف بدل ذلك ← دخّل الكود</p><p style="color:#888">الكود بيتجدد لحاله، إذا ما زبط اكتب الكود الجديد اللي بيظهر</p>`));
+    return res.end(page(`${refresh}<h2>⏳ جاري تجهيز الكود...</h2><p>الصفحة بتتحدث لحالها</p>`));
   }
   // ---- app -> bot API (secret protected) ----
   if (["/snapshot", "/groups", "/send", "/status"].includes(u.pathname)) {
