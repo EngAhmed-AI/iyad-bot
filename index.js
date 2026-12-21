@@ -2,6 +2,7 @@
 // Env: SERVER_URL, BOT_SECRET, OWNER_NUMBERS (comma separated, digits), PAIR_KEY (optional), PORT
 import http from "node:http";
 import crypto from "node:crypto";
+import { createClient as createRedis } from "redis";
 import fs from "node:fs/promises";
 import makeWASocket, { initAuthCreds, BufferJSON, proto, Browsers, DisconnectReason, fetchLatestBaileysVersion } from "@whiskeysockets/baileys";
 
@@ -25,9 +26,19 @@ const api = async (kind, body) => {
 // ---------- storage: local disk first (no limits), rare best-effort backup to the server ----------
 const DATA = "/tmp/iyad-data";
 await fs.mkdir(DATA, { recursive: true }).catch(() => {});
+// Render Key Value (Redis): survives bot restarts/redeploys, no operation limits.
+let kv = null;
+if (process.env.REDIS_URL) {
+  kv = createRedis({ url: process.env.REDIS_URL, socket: { reconnectStrategy: (n) => Math.min(n * 500, 5000) } });
+  kv.on("error", (e) => console.log("redis:", e.message));
+  kv.connect().then(() => console.log("redis connected")).catch((e) => console.log("redis connect:", e.message));
+}
+const kvGet = async (name) => { try { return kv?.isReady ? await kv.get(`iyad:${name}`) : null; } catch { return null; } };
+const kvSet = async (name, text) => { try { if (kv?.isReady) await kv.set(`iyad:${name}`, text); } catch (e) { console.log("redis save:", e.message); } };
 const readLocal = async (name) => { try { return await fs.readFile(`${DATA}/${name}.json`, "utf8"); } catch { return null; } };
-const writeLocal = (name, text) => fs.writeFile(`${DATA}/${name}.json`, text).catch((e) => console.log("local save:", e.message));
-const remoteDirty = new Set();
+const writeLocal = async (name, text) => { await fs.writeFile(`${DATA}/${name}.json`, text).catch((e) => console.log("local save:", e.message)); await kvSet(name, text); };
+const remoteDirty = { add: (k) => { if (!kv) remoteSet.add(k); }, delete: (k) => remoteSet.delete(k), [Symbol.iterator]: () => remoteSet[Symbol.iterator]() };
+const remoteSet = new Set();
 const BACKUP_MS = 30 * 60 * 1000;
 let backupFns = {};
 const backupNow = async () => {
@@ -42,7 +53,13 @@ const loadAuth = async () => {
   let data = {};
   const local = await readLocal("auth");
   if (local) { try { data = JSON.parse(local, BufferJSON.reviver) || {}; console.log("auth: restored from local disk"); } catch { /* ignore */ } }
-  else { try { data = JSON.parse(await api("auth"), BufferJSON.reviver) || {}; if (data.creds) console.log("auth: restored from server backup"); } catch (e) { console.log("auth load:", e.message); } }
+  else {
+    // wait briefly for redis to connect after a fresh start
+    for (let i = 0; i < 20 && kv && !kv.isReady; i++) await new Promise((r) => setTimeout(r, 250));
+    const fromKv = await kvGet("auth");
+    if (fromKv) { try { data = JSON.parse(fromKv, BufferJSON.reviver) || {}; console.log("auth: restored from redis"); } catch { /* ignore */ } }
+    else { try { data = JSON.parse(await api("auth"), BufferJSON.reviver) || {}; if (data.creds) console.log("auth: restored from server backup"); } catch (e) { console.log("auth load:", e.message); } }
+  }
   const creds = data.creds || initAuthCreds();
   const keys = data.keys || {};
   let timer = null;
@@ -81,6 +98,7 @@ backupFns.state = async () => JSON.stringify({ admins });
 const loadAdmins = async () => {
   const local = await readLocal("state");
   if (local) { try { admins = JSON.parse(local).admins || {}; return; } catch { /* ignore */ } }
+  const k = await kvGet("state"); if (k) { try { admins = JSON.parse(k).admins || {}; return; } catch { /* ignore */ } }
   try { admins = JSON.parse(await api("state")).admins || {}; } catch { admins = {}; }
 };
 const saveAdmins = async () => { await writeLocal("state", JSON.stringify({ admins })); remoteDirty.add("state"); };
@@ -98,6 +116,7 @@ const getSnapshot = async () => {
   if (snapMem) return snapMem;
   const local = await readLocal("snapshot");
   if (local) { try { snapMem = JSON.parse(local); return snapMem; } catch { /* ignore */ } }
+  const k = await kvGet("snapshot"); if (k) { try { snapMem = JSON.parse(k); return snapMem; } catch { /* ignore */ } }
   try { const j = JSON.parse(await api("snapshot")); if (j && j.groups) { snapMem = j; return j; } } catch { /* ignore */ }
   return { _failed: true };
 };
