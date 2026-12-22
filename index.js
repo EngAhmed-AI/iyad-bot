@@ -319,7 +319,11 @@ const handleText = async (m) => {
   const g = snap.groups?.[jid];
   // Never post error messages in the group: on any problem stay silent and only log.
   if (snap._failed) { console.log("snapshot unavailable, staying silent"); return; }
-  if (!g) { console.log("no group match", jid, "published:", Object.keys(snap.groups || {})); return; }
+  if (!g) {
+    let subject = "?"; try { subject = (await sock.groupMetadata(jid)).subject; } catch { /* ignore */ }
+    console.log(`no office linked to group ${jid} ("${subject}"). offices=${snap.meta?.offices} linked=[${(snap.meta?.linked || []).join(", ")}] unlinked=[${(snap.meta?.unlinked || []).join(", ")}]`);
+    return;
+  }
   const { date, time } = hebron();
   let out = g.message;
   if (snap.dateTok) out = out.split(snap.dateTok).join(date);

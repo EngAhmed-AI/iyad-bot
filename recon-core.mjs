@@ -224,7 +224,8 @@ function buildSnapshot(raw) {
       card: { officeName: `${o.name} - ${o.code}`, lines, note1: msg.n1, note2: msg.n2, slogan: msg.sl }
     };
   }
-  return { groups, dateTok: dateStr(SENTINEL), timeTok: timeStr(SENTINEL, true) };
+  const meta = { offices: offices.length, linked: offices.filter((o) => readGroup(lastValues, o.id)).map((o) => `${o.name}=${readGroup(lastValues, o.id).jid}`), unlinked: offices.filter((o) => !readGroup(lastValues, o.id)).map((o) => o.name), lastValueKeys: Object.keys(lastValues).filter((k) => k.endsWith(":wagroup")).length };
+  return { meta, groups, dateTok: dateStr(SENTINEL), timeTok: timeStr(SENTINEL, true) };
 }
 export {
   buildSnapshot
