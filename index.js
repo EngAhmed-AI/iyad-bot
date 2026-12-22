@@ -279,7 +279,18 @@ const makePairCode = async () => {
   if (!sock || sock.authState.creds.registered || status === "connected") return;
   try { pairCode = await sock.requestPairingCode(PAIR_PHONE); pairAt = Date.now(); status = "pairing"; console.log("pairing code ready"); } catch (e) { console.log("pair:", e.message); }
 };
-const imageCache = new Map(); // msg id -> message (group images)
+const imageCache = new Map(); // msg id -> message (recent group messages, so reactions can quote them)
+// Messages are also kept in Redis for a few days: after a restart/redeploy the bot can still quote the message a reaction is on.
+const MSG_TTL = 4 * 24 * 3600;
+const cacheMessage = (m) => {
+  imageCache.set(m.key.id, m); if (imageCache.size > 1000) imageCache.delete(imageCache.keys().next().value);
+  try { if (kv?.isReady) kv.set(`iyad:msg:${m.key.remoteJid}:${m.key.id}`, JSON.stringify(m, BufferJSON.replacer), { EX: MSG_TTL }).catch(() => {}); } catch { /* ignore */ }
+};
+const cachedMessage = async (jid, id) => {
+  const hit = imageCache.get(id); if (hit) return hit;
+  try { const t = kv?.isReady ? await kv.get(`iyad:msg:${jid}:${id}`) : null; if (t) return JSON.parse(t, BufferJSON.reviver); } catch { /* ignore */ }
+  return null;
+};
 const reacted = new Set();
 const norm = (s) => (s || "").replace(/[\u064B-\u065F\u0640\u200f\u200e]/g, "").replace(/\s+/g, " ").trim();
 
@@ -298,7 +309,7 @@ const handleText = async (m) => {
   const msg = m.message || {};
   const text = msg.conversation || msg.extendedTextMessage?.text || "";
   const body = norm(text);
-  if (m.message) { imageCache.set(m.key.id, m); if (imageCache.size > 1000) imageCache.delete(imageCache.keys().next().value); }
+  if (m.message && (msg.imageMessage || msg.videoMessage || msg.documentMessage || body)) cacheMessage(m);
   if (!body) return;
   const isBind = /^ربط (?:ال)?مشرف(?: |$)/.test(body);
   const isRecon = /^مطابقه$|^مطابقة$/.test(body);
@@ -350,7 +361,8 @@ const handleReaction = async ({ key, reaction }) => {
   const id = `${key.id}:${text}`;
   if (reacted.has(id)) return;
   reacted.add(id); if (reacted.size > 2000) reacted.delete(reacted.values().next().value);
-  const quoted = imageCache.get(key.id);
+  const quoted = await cachedMessage(jid, key.id);
+  if (!quoted) console.log("reaction on a message that is not cached (older than the cache or sent before the bot joined):", key.id);
   await sock.sendMessage(jid, { text }, quoted ? { quoted } : undefined);
 };
 
