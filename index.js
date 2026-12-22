@@ -4,6 +4,7 @@ import http from "node:http";
 import crypto from "node:crypto";
 import { createClient as createRedis } from "redis";
 import fs from "node:fs/promises";
+import { liveSnapshot, dbState, dbConfigured } from "./db.js";
 import makeWASocket, { initAuthCreds, BufferJSON, proto, Browsers, DisconnectReason, fetchLatestBaileysVersion } from "@whiskeysockets/baileys";
 
 const SERVER = (process.env.SERVER_URL || "").replace(/\/$/, "");
@@ -112,13 +113,11 @@ const hebron = (d = new Date()) => {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Hebron", hour12: false, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" }).formatToParts(d).map((x) => [x.type, x.value]));
   return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour === "24" ? "00" : p.hour}:${p.minute}:${p.second}` };
 };
+// The reconciliation is always built from the LIVE database at request time (never from an old copy).
+// The snapshot pushed by the app is no longer used for answers; it is only kept for backward compatibility.
 const getSnapshot = async () => {
-  if (snapMem) return snapMem;
-  const local = await readLocal("snapshot");
-  if (local) { try { snapMem = JSON.parse(local); return snapMem; } catch { /* ignore */ } }
-  const k = await kvGet("snapshot"); if (k) { try { snapMem = JSON.parse(k); return snapMem; } catch { /* ignore */ } }
-  try { const j = JSON.parse(await api("snapshot")); if (j && j.groups) { snapMem = j; return j; } } catch { /* ignore */ }
-  return { _failed: true };
+  try { return await liveSnapshot(); }
+  catch (e) { console.log("live data unavailable:", e.message); return { _failed: true }; }
 };
 
 // ---------- reconciliation image card (SVG -> PNG) ----------
@@ -399,7 +398,7 @@ http.createServer(async (req, res) => {
     if (given.length !== SECRET.length || !crypto.timingSafeEqual(Buffer.from(given), Buffer.from(SECRET))) { res.writeHead(403); return res.end("forbidden"); }
     const send = (code, obj) => { res.writeHead(code, { "content-type": "application/json; charset=utf-8" }); res.end(JSON.stringify(obj)); };
     try {
-      if (u.pathname === "/status") return send(200, { linked: status === "connected", me: sock?.user?.id?.split(":")[0]?.split("@")[0] });
+      if (u.pathname === "/status") return send(200, { linked: status === "connected", me: sock?.user?.id?.split(":")[0]?.split("@")[0], db: { configured: dbConfigured, ...dbState } });
       if (u.pathname === "/snapshot") {
         let b0 = ""; for await (const c of req) { b0 += c; if (b0.length > 4_000_000) return send(413, { error: "too large" }); }
         await setSnapshot(JSON.parse(b0).snapshot); return send(200, { ok: true });
@@ -425,6 +424,10 @@ http.createServer(async (req, res) => {
 
 // keep Render free instance awake: inbound traffic via the public URL
 const self = process.env.RENDER_EXTERNAL_URL;
+if (dbConfigured) {
+  const check = () => liveSnapshot().then(() => console.log(`db ok: ${dbState.offices} offices, ${dbState.transactions} transactions`)).catch((e) => console.log("db check failed:", e.message));
+  check(); setInterval(check, 30 * 60 * 1000);
+} else console.log("db not configured: set BOT_USER, BOT_PASS, SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY");
 if (self) setInterval(() => fetch(`${self}/health`).catch(() => {}), 10 * 60 * 1000);
 
 start();
