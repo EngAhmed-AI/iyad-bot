@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { createClient as createRedis } from "redis";
 import fs from "node:fs/promises";
 import { liveSnapshot, dbState, dbConfigured } from "./db.js";
+import { renderStatementPdf } from "./statement-pdf.mjs";
 import makeWASocket, { initAuthCreds, BufferJSON, proto, Browsers, DisconnectReason, fetchLatestBaileysVersion } from "@whiskeysockets/baileys";
 
 const SERVER = (process.env.SERVER_URL || "").replace(/\/$/, "");
@@ -313,7 +314,8 @@ const handleText = async (m) => {
   if (!body) return;
   const isBind = /^ربط (?:ال)?مشرف(?: |$)/.test(body);
   const isRecon = /^مطابقه$|^مطابقة$/.test(body);
-  if (!isBind && !isRecon) return;
+  const isStatement = /^كشف$|^كشف حساب$/.test(body);
+  if (!isBind && !isRecon && !isStatement) return;
   const phone = await senderPhone(m.key);
   if (isBind) {
     if (!isAllowed(jid, phone)) return;
@@ -336,6 +338,16 @@ const handleText = async (m) => {
     return;
   }
   const { date, time } = hebron();
+  if (isStatement) {
+    // Same rules as "مطابقة": live DB, silent on any failure.
+    try {
+      if (!g.statement) { console.log("statement: snapshot has no statement data"); return; }
+      const logo = await fs.readFile(new URL("./logo.png", import.meta.url)).then((b) => `data:image/png;base64,${b.toString("base64")}`).catch(() => null);
+      const pdf = renderStatementPdf(g.statement, { fontFiles: await loadFonts(), date, time, logo });
+      await sock.sendMessage(jid, { document: pdf, mimetype: "application/pdf", fileName: `كشف-${g.statement.name}-${date}.pdf` }, { quoted: m });
+    } catch (e) { console.log("statement:", e.message); }
+    return;
+  }
   let out = g.message;
   if (snap.dateTok) out = out.split(snap.dateTok).join(date);
   if (snap.timeTok) out = out.split(snap.timeTok).join(time);

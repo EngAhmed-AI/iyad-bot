@@ -10,16 +10,24 @@ var potCurrency = (cur) => cur === "USD" ? "BOX" : cur;
 var r2 = (n) => Math.round(n * 100) / 100 || 0;
 var r4 = (n) => Math.round(n * 1e4) / 1e4 || 0;
 var fmt = (n) => (r2(n) || 0).toLocaleString("en-US", { maximumFractionDigits: 2 });
+var fmtExact = (x) => String(Number(x));
+var rateText = (t) => t.cur === "ILS" ? t.rate ? `\u0642\u0635 ${fmtExact(t.rate)}${t.pct ? ` + ${fmtExact(t.pct)}%` : ""}` : "" : t.pct !== void 0 ? `\u0646\u0633\u0628\u0629 ${fmtExact(t.pct)}%` : "";
 var balance = (txs, o, c) => r4(txs.filter((t) => (t.type === "x" || t.type === "p") && t.officeId === o).reduce((s, t) => s + (foldUSD(t.d ?? {})[potCurrency(c)] ?? 0), 0));
 function potLabel(cur, role = "pot", office) {
   if (potCurrency(cur) !== "BOX") return NAME[potCurrency(cur)];
   if (role === "reconciliation") return "\u062F\u0648\u0644\u0627\u0631";
   return role === "executed" ? office?.dollarLabel?.trim() || "\u062F\u0648\u0644\u0627\u0631 \u0628\u0646\u0643\u064A" : role === "settlement" ? "\u062F\u0648\u0644\u0627\u0631 \u0635\u0646\u062F\u0648\u0642" : "\u0635\u0646\u062F\u0648\u0642";
 }
+var officeCurrencyLabel = (t, cur = normalizeTx(t).cur, office) => potLabel(cur, t.type === "x" ? "executed" : "settlement", office);
 var displayOffice = (office, values) => ({ ...office, dollarLabel: values[`${office.id}:dollarLabel`] || potLabel("BOX", "executed") });
 function officeBalanceLines(txs, officeId, office, recon = false) {
   return CURS.map((cur) => ({ key: cur, label: potLabel(cur, recon ? "reconciliation" : "executed", office), balance: balance(txs.map(normalizeTx), officeId, cur) })).filter((line) => line.balance !== 0);
 }
+var after = (o) => (t) => (t.type === "x" || t.type === "p") && t.officeId === o.id && (o.cut === void 0 || t.ts > o.cut);
+var executed = (txs, o, c) => r4(txs.filter(after(o)).filter((t) => t.type === "x" && t.dir !== "u").reduce((s, t) => s + (foldUSD(t.po ?? {})[potCurrency(c)] ?? 0), 0));
+var executedForUs = (txs, o, c) => r4(txs.filter(after(o)).filter((t) => t.type === "x" && t.dir === "u").reduce((s, t) => s + (foldUSD(t.po ?? {})[potCurrency(c)] ?? 0), 0));
+var paid = (txs, o, c) => r4(txs.filter(after(o)).filter((t) => t.type === "p" && potCurrency(t.cur) === potCurrency(c)).reduce((s, t) => s + (t.dir === "u" ? -t.amt : t.amt), 0));
+var officeTxs = (txs, o) => txs.filter(after(o));
 var pad = (n) => String(n).padStart(2, "0");
 var dateStr = (ts) => {
   const d = new Date(ts);
@@ -74,6 +82,34 @@ function reconMessage(m, o, txs, now = Date.now()) {
     `${web} ${m.br} ${web}`,
     `${s1} ${m.sl} ${s2}`
   ].join("\n");
+}
+function statementRows(txs, office) {
+  const list = office ? officeTxs(txs.map(normalizeTx), office) : txs.map(normalizeTx).filter((t) => t.type === "d" || t.type === "w");
+  return [...list].sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id)).map((t) => {
+    const cur = t.type === "x" ? t.d?.BOX !== void 0 ? "BOX" : t.d?.USDT !== void 0 ? "USDT" : t.cur : t.cur;
+    return {
+      id: t.id,
+      date: `${dateStr(t.ts)} ${timeStr(t.ts)}`,
+      movement: t.type === "x" ? t.dir === "u" ? "\u062A\u0646\u0641\u064A\u0630 \u0644\u0643\u0645" : "\u062A\u0646\u0641\u064A\u0630" : t.type === "p" ? t.dir === "u" ? "\u062F\u0641\u0639\u0629 \u0644\u0644\u0645\u0643\u062A\u0628" : "\u062F\u0641\u0639\u0629" : t.type === "d" ? "\u0625\u064A\u062F\u0627\u0639" : "\u0633\u062D\u0628",
+      base: r2(t.amt),
+      percentage: rateText(t) || "\u2014",
+      total: r2(t.type === "x" ? Math.abs(t.d?.[cur] ?? t.amt) : t.amt),
+      baseLabel: officeCurrencyLabel(t, t.cur, office),
+      label: officeCurrencyLabel(t, cur, office),
+      cur
+    };
+  });
+}
+function statementTotals(rows) {
+  const groups = /* @__PURE__ */ new Map();
+  for (const row of rows) {
+    const key = `${row.baseLabel}:${row.label}`;
+    const group = groups.get(key) ?? { key, baseLabel: row.baseLabel, label: row.label, base: 0, total: 0 };
+    group.base = r2(group.base + row.base);
+    group.total = r2(group.total + row.total);
+    groups.set(key, group);
+  }
+  return [...groups.values()];
 }
 function normalizeTx(tx) {
   const hasUSD = tx.cur === "USD" || tx.from === "USD" || tx.to === "USD" || [tx.cf, tx.d, tx.po].some((a) => a?.USD !== void 0);
@@ -221,7 +257,24 @@ function buildSnapshot(raw) {
     groups[g.jid] = {
       office: o.name,
       message: reconMessage2(msg, od, txs, SENTINEL),
-      card: { officeName: `${o.name} - ${o.code}`, lines, note1: msg.n1, note2: msg.n2, slogan: msg.sl }
+      card: { officeName: `${o.name} - ${o.code}`, lines, note1: msg.n1, note2: msg.n2, slogan: msg.sl },
+      // Same numbers the app's PDF statement shows (statementRows/Totals/officeBalanceLines), so the bot never recomputes them.
+      statement: (() => {
+        const rows = statementRows(txs, od);
+        const ils = balance(txs, od.id, "ILS");
+        return {
+          name: o.name,
+          code: o.code ?? "",
+          nm: msg.nm,
+          br: msg.br,
+          lk: msg.lk,
+          ly: msg.ly,
+          rows,
+          totals: statementTotals(rows),
+          lines: officeBalanceLines(txs, od.id, od, false).map((x) => ({ bal: x.balance, amount: fmt(Math.abs(x.balance)), label: x.label })),
+          ils: { out: fmt(executed(txs, od, "ILS")), forUs: fmt(executedForUs(txs, od, "ILS")), paid: fmt(paid(txs, od, "ILS")), state: ils === 0 ? "\u062E\u0627\u0644\u0635" : ils > 0 ? msg.lk : msg.ly }
+        };
+      })()
     };
   }
   const meta = { offices: offices.length, linked: offices.filter((o) => readGroup(lastValues, o.id)).map((o) => `${o.name}=${readGroup(lastValues, o.id).jid}`), unlinked: offices.filter((o) => !readGroup(lastValues, o.id)).map((o) => o.name), lastValueKeys: Object.keys(lastValues).filter((k) => k.endsWith(":wagroup")).length };
