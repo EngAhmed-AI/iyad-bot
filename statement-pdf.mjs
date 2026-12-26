@@ -4,27 +4,29 @@ import { Resvg } from "@resvg/resvg-js";
 import zlib from "node:zlib";
 
 const W = 1240, H = 1754, PAD = 60, NAVY = "#0b2a6b", INK = "#14213d", GREY = "#5b6478", LINE = "#d9deea", HEAD = "#e8eefb", STRIPE = "#f4f7fd";
-const ROW = 58, HEAD_ROW = 64, FOOT = 72, HDR1 = 210, HDR2 = 100, TITLE = 120;
+const CALC_EXTRA = 26, ROW = 58, HEAD_ROW = 64, FOOT = 72, HDR1 = 210, HDR2 = 100, TITLE = 120;
 const COLS = [0.05, 0.19, 0.13, 0.19, 0.23, 0.21]; // right-to-left: #, date, movement, amount, percentage, total
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const fmt = (n) => (Math.round(n * 100) / 100 || 0).toLocaleString("en-US", { maximumFractionDigits: 2 });
 const T = (x, y, s, { size = 24, weight = 700, fill = INK, anchor = "end", ltr = false } = {}) =>
   `<text x="${x}" y="${y}" font-family="Tajawal" font-weight="${weight}" font-size="${size}" fill="${fill}" text-anchor="${anchor}" direction="${ltr ? "ltr" : "rtl"}">${esc(s)}</text>`;
 
+const rowH = (r) => ROW + (r.calc ? CALC_EXTRA : 0);
 export function planPages(st) {
   const rows = st.rows, n = rows.length;
   const totalsN = st.totals.length, linesN = Math.max(st.lines.length, 1);
-  const summaryH = 30 + totalsN * ROW + 190 + linesN * 100 + 20;
+  const summaryH = 30 + totalsN * ROW + 24 + linesN * 100 + 20;
   const avail = (first) => H - (first ? HDR1 + TITLE + 20 : HDR2 + 24) - FOOT - 36;
   const pages = []; let i = 0, first = true;
   do {
     const room = avail(first) - (n ? HEAD_ROW : 90);
-    const k = Math.min(Math.max(Math.floor(room / ROW), 0), n - i);
+    let k = 0, hh = 0;
+    while (i + k < n && hh + rowH(rows[i + k]) <= room) { hh += rowH(rows[i + k]); k++; }
     pages.push({ rows: rows.slice(i, i + k), firstRow: i, summary: false });
     i += k; first = false;
   } while (i < n);
   const last = pages[pages.length - 1];
-  const used = (pages.length === 1 ? HDR1 + TITLE + 20 : HDR2 + 24) + (last.rows.length ? HEAD_ROW + last.rows.length * ROW : 90);
+  const used = (pages.length === 1 ? HDR1 + TITLE + 20 : HDR2 + 24) + (last.rows.length ? HEAD_ROW + last.rows.reduce((a, r) => a + rowH(r), 0) : 90);
   if (H - FOOT - 24 - used >= summaryH) last.summary = true; else pages.push({ rows: [], firstRow: n, summary: true });
   return pages;
 }
@@ -55,13 +57,15 @@ function pageSvg(st, p, idx, count, date, time, logo) {
     y += HEAD_ROW;
     p.rows.forEach((r, i) => {
       const n = p.firstRow + i;
-      if (n % 2) out.push(`<rect x="${PAD}" y="${y}" width="${tw}" height="${ROW}" fill="${STRIPE}"/>`);
-      out.push(`<rect x="${PAD}" y="${y + ROW - 1}" width="${tw}" height="1" fill="${LINE}"/>`);
-      const base = 38;
+      const rh = rowH(r);
+      if (n % 2) out.push(`<rect x="${PAD}" y="${y}" width="${tw}" height="${rh}" fill="${STRIPE}"/>`);
+      out.push(`<rect x="${PAD}" y="${y + rh - 1}" width="${tw}" height="1" fill="${LINE}"/>`);
+      const base = r.calc ? 32 : 38;
       out.push(cell(0, String(n + 1), y + base, { size: 23 }), cell(1, r.date, y + base, { size: 22 }), cell(2, r.movement, y + base, { size: 23 }),
         cell(3, `${fmt(r.base)} ${r.baseLabel}`, y + base, { size: 23 }), cell(4, r.percentage, y + base, { size: 22 }),
         cell(5, `${fmt(r.total)} ${r.label}`, y + base, { size: 24, weight: 800 }));
-      y += ROW;
+      if (r.calc) out.push(cell(3, r.calc, y + base + 28, { size: 18, weight: 600, fill: GREY, ltr: true }));
+      y += rh;
     });
   } else if (first) { out.push(T(W / 2, y + 70, "لا توجد حركات", { size: 30, fill: GREY, anchor: "middle" })); y += 90; }
   if (p.summary) {
@@ -74,14 +78,8 @@ function pageSvg(st, p, idx, count, date, time, logo) {
       }
       y += 6;
     }
-    const boxes = [["شيكل: طلع له", st.ils.out], ["شيكل: نفّذ لنا", st.ils.forUs], ["شيكل: دفعات", st.ils.paid], ["شيكل: الحالة", st.ils.state]];
-    const bw = (tw - 3 * 16) / 4;
-    boxes.forEach(([l, v], i) => {
-      const x = W - PAD - bw - i * (bw + 16);
-      out.push(`<rect x="${x}" y="${y + 14}" width="${bw}" height="120" rx="14" fill="#fff" stroke="${LINE}" stroke-width="2"/>`, T(x + bw / 2, y + 58, l, { size: 21, fill: GREY, anchor: "middle" }), T(x + bw / 2, y + 108, v, { size: 32, weight: 800, anchor: "middle" }));
-    });
-    y += 160;
-    const lines = st.lines.length ? st.lines.map((l) => ({ w: l.bal > 0 ? st.lk : st.ly, v: `${l.amount} ${l.label}` })) : [{ w: "خالص", v: "" }];
+    y += 16;
+    const lines = st.lines.length ? st.lines.map((l) => ({ w: l.bal > 0 ? st.lk : st.ly, v: `${l.amount} ${l.label}` })) : [{ w: "لا يوجد رصيد", v: "" }];
     for (const l of lines) {
       out.push(`<rect x="${PAD}" y="${y}" width="${tw}" height="88" rx="14" fill="${NAVY}"/>`, T(W - PAD - 30, y + 58, l.w, { size: 36, weight: 800, fill: "#fff" }));
       if (l.v) out.push(T(PAD + 30, y + 58, l.v, { size: 36, weight: 800, fill: "#fff", anchor: "start" }));

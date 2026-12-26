@@ -24,9 +24,6 @@ function officeBalanceLines(txs, officeId, office, recon = false) {
   return CURS.map((cur) => ({ key: cur, label: potLabel(cur, recon ? "reconciliation" : "executed", office), balance: balance(txs.map(normalizeTx), officeId, cur) })).filter((line) => line.balance !== 0);
 }
 var after = (o) => (t) => (t.type === "x" || t.type === "p") && t.officeId === o.id && (o.cut === void 0 || t.ts > o.cut);
-var executed = (txs, o, c) => r4(txs.filter(after(o)).filter((t) => t.type === "x" && t.dir !== "u").reduce((s, t) => s + (foldUSD(t.po ?? {})[potCurrency(c)] ?? 0), 0));
-var executedForUs = (txs, o, c) => r4(txs.filter(after(o)).filter((t) => t.type === "x" && t.dir === "u").reduce((s, t) => s + (foldUSD(t.po ?? {})[potCurrency(c)] ?? 0), 0));
-var paid = (txs, o, c) => r4(txs.filter(after(o)).filter((t) => t.type === "p" && potCurrency(t.cur) === potCurrency(c)).reduce((s, t) => s + (t.dir === "u" ? -t.amt : t.amt), 0));
 var officeTxs = (txs, o) => txs.filter(after(o));
 var pad = (n) => String(n).padStart(2, "0");
 var dateStr = (ts) => {
@@ -83,6 +80,7 @@ function reconMessage(m, o, txs, now = Date.now()) {
     `${s1} ${m.sl} ${s2}`
   ].join("\n");
 }
+var calcText = (c) => c.replace(/\s*([+×÷*/]|(?<=[\d)])-)\s*/g, (_m, o) => ` ${o === "*" ? "\xD7" : o === "/" ? "\xF7" : o} `).trim();
 function statementRows(txs, office) {
   const list = office ? officeTxs(txs.map(normalizeTx), office) : txs.map(normalizeTx).filter((t) => t.type === "d" || t.type === "w");
   return [...list].sort((a, b) => a.ts - b.ts || a.id.localeCompare(b.id)).map((t) => {
@@ -96,7 +94,8 @@ function statementRows(txs, office) {
       total: r2(t.type === "x" ? Math.abs(t.d?.[cur] ?? t.amt) : t.amt),
       baseLabel: officeCurrencyLabel(t, t.cur, office),
       label: officeCurrencyLabel(t, cur, office),
-      cur
+      cur,
+      ...t.calc ? { calc: calcText(t.calc) } : {}
     };
   });
 }
@@ -261,7 +260,6 @@ function buildSnapshot(raw) {
       // Same numbers the app's PDF statement shows (statementRows/Totals/officeBalanceLines), so the bot never recomputes them.
       statement: (() => {
         const rows = statementRows(txs, od);
-        const ils = balance(txs, od.id, "ILS");
         return {
           name: o.name,
           code: o.code ?? "",
@@ -271,8 +269,7 @@ function buildSnapshot(raw) {
           ly: msg.ly,
           rows,
           totals: statementTotals(rows),
-          lines: officeBalanceLines(txs, od.id, od, false).map((x) => ({ bal: x.balance, amount: fmt(Math.abs(x.balance)), label: x.label })),
-          ils: { out: fmt(executed(txs, od, "ILS")), forUs: fmt(executedForUs(txs, od, "ILS")), paid: fmt(paid(txs, od, "ILS")), state: ils === 0 ? "\u062E\u0627\u0644\u0635" : ils > 0 ? msg.lk : msg.ly }
+          lines: officeBalanceLines(txs, od.id, od, false).map((x) => ({ bal: x.balance, amount: fmt(Math.abs(x.balance)), label: x.label }))
         };
       })()
     };
