@@ -16,10 +16,10 @@ var balance = (txs, o, c) => r4(txs.filter((t) => (t.type === "x" || t.type === 
 function potLabel(cur, role = "pot", office) {
   if (potCurrency(cur) !== "BOX") return NAME[potCurrency(cur)];
   if (role === "reconciliation") return "\u062F\u0648\u0644\u0627\u0631";
-  return role === "executed" ? office?.dollarLabel?.trim() || "\u062F\u0648\u0644\u0627\u0631 \u0628\u0646\u0643\u064A" : role === "settlement" ? "\u062F\u0648\u0644\u0627\u0631 \u0635\u0646\u062F\u0648\u0642" : "\u0635\u0646\u062F\u0648\u0642";
+  return role === "executed" ? (office?.dollarLabel?.trim() || "").replace(/^دولار بنكي$/, "\u062F\u0648\u0644\u0627\u0631") || "\u062F\u0648\u0644\u0627\u0631" : role === "settlement" ? "\u062F\u0648\u0644\u0627\u0631 \u0635\u0646\u062F\u0648\u0642" : "\u0635\u0646\u062F\u0648\u0642";
 }
 var officeCurrencyLabel = (t, cur = normalizeTx(t).cur, office) => potLabel(cur, t.type === "x" ? "executed" : "settlement", office);
-var displayOffice = (office, values) => ({ ...office, dollarLabel: values[`${office.id}:dollarLabel`] || potLabel("BOX", "executed") });
+var displayOffice = (office, values) => ({ ...office, dollarLabel: (values[`${office.id}:dollarLabel`] || "").trim().replace(/^دولار بنكي$/, "\u062F\u0648\u0644\u0627\u0631") || potLabel("BOX", "executed") });
 function officeBalanceLines(txs, officeId, office, recon = false) {
   return CURS.map((cur) => ({ key: cur, label: potLabel(cur, recon ? "reconciliation" : "executed", office), balance: balance(txs.map(normalizeTx), officeId, cur) })).filter((line) => line.balance !== 0);
 }
